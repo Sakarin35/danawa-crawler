@@ -2,7 +2,7 @@ import { Builder, By, WebDriver, WebElement, until, Key } from "selenium-webdriv
 import chrome from "selenium-webdriver/chrome"
 import fs from "fs"
 import path from "path"
-import { initFirebase, saveComponentData, clearFirebaseCollection } from "./firebase-utils"
+import { initFirebase, saveComponentData } from "./firebase-utils"
 import { CATEGORY_URLS, CRAWL_CONFIG } from "./config"
 import type { ComponentType, ProductListItem, ProductDetails, ComponentData } from "./types"
 
@@ -704,14 +704,11 @@ export async function crawlDanawa(): Promise<void> {
 
   // Firebase 초기화 확인
   if (!initFirebase()) {
-    console.error("Firebase 초기화 실패. 크롤링을 중단합니다.")
-    return
+    throw new Error("Firebase 초기화 실패. 크롤링을 중단합니다.")
   }
 
-  // Firebase 컬렉션 초기화 (기존 데이터 삭제)
-  console.log("Firebase 'crawled_components' 컬렉션 초기화 중...")
-  await clearFirebaseCollection("crawled_components")
-  console.log("Firebase 컬렉션 초기화 완료")
+  // 기존 Firestore 컬렉션 및 정규화 데이터는 절대 삭제하지 않습니다.
+  console.log("기존 Firestore 문서는 보존합니다. 새/변경 상품만 검증된 방식으로 처리합니다.")
 
   // Selenium 설정
   const options = new chrome.Options()
@@ -726,6 +723,7 @@ export async function crawlDanawa(): Promise<void> {
 
   const driver = await new Builder().forBrowser("chrome").setChromeOptions(options).build()
 
+  const operations: Record<string,number>={created:0,updated:0,unchanged:0,review:0,'would-create':0,'would-update':0,errors:0,detailSkipped:0}
   try {
     // 각 컴포넌트 타입별로 크롤링
     for (const [category, baseUrl] of Object.entries(CATEGORY_URLS) as [ComponentType, string][]) {
@@ -797,8 +795,10 @@ export async function crawlDanawa(): Promise<void> {
       }
 
       console.log(`${category} 카테고리에서 총 ${allProducts.length}개의 제품을 발견했습니다.`)
+      if(allProducts.length===0) throw new Error(`${category} 카테고리 목록 추출 0건: 사이트 선택자 확인 필요`)
 
       // 각 제품의 상세 정보 크롤링
+      let categoryDetails=0
       for (let i = 0; i < allProducts.length; i++) {
         const product = allProducts[i]
         
@@ -806,37 +806,48 @@ export async function crawlDanawa(): Promise<void> {
         const componentData = await extractProductDetails(driver, product, categoryDir, i, category)
         
         if (componentData) {
+          categoryDetails++
           // 카테고리별 배열에 제품 정보 추가
           addProductToCategory(componentData)
           
-          // Firebase에 데이터 저장
-          const saveResult = await saveComponentData(componentData)
-          if (saveResult) {
-            console.log(`${product.name} 정보 Firebase 저장 완료 (ID: ${componentData.id})`)
-          } else {
-            console.error(`${product.name} 정보 Firebase 저장 실패`)
+          // Firestore 저장 전에 4단계 E 정규화 + 트랜잭션 검증 실행.
+          // 기본값 dry-run: 읽기만 하고 실제 변경은 하지 않습니다.
+          try {
+            const result = await saveComponentData(componentData)
+            operations[result.action]++
+            console.log(`[${result.action}] ${product.name}: ${result.reason}`)
+          } catch (saveError) {
+            operations.errors++
+            console.error(`저장/검증 실패: ${product.name}`, saveError)
           }
+        } else {
+          operations.detailSkipped++
         }
         
         // 제품 간 딜레이
         await driver.sleep(1000)
       }
+      if(categoryDetails===0) throw new Error(`${category} 카테고리 상세 추출 0건: 크롤러 선택자 또는 사이트 구조 확인 필요`)
     }
     
     // 모든 카테고리 크롤링 완료 후 카테고리별 텍스트 파일 저장
     saveCategoryProductsToFile()
     
-    console.log("크롤링 완료!")
-    console.log(`크롤링 결과는 ${DEBUG_DIR} 디렉토리에 저장되었습니다.`)
-    console.log("Firebase 'crawled_components' 컬렉션에 데이터가 저장되었습니다.")
+    console.log("크롤링 실행 종료")
+    console.log(`작업 집계: ${JSON.stringify(operations)}`)
+    fs.writeFileSync(path.join(DEBUG_DIR,'write-summary.json'), JSON.stringify(operations,null,2))
+    if(operations.errors>0)throw new Error(`저장 오류 ${operations.errors}건: 일부 제품이 반영되지 않았습니다.`)
+    console.log(`로그 경로: ${DEBUG_DIR}`)
   } catch (error) {
     console.error("크롤링 중 오류 발생:", error)
     
     // 오류가 발생해도 수집된 데이터는 저장
     if (Object.keys(categoryProducts).length > 0) {
       saveCategoryProductsToFile()
-      console.log("오류 발생 전까지 수집된 데이터를 저장했습니다.")
+      console.log("오류 발생 전까지 수집된 데이터를 파일로 남겼습니다.")
     }
+    fs.writeFileSync(path.join(DEBUG_DIR,'write-summary.json'), JSON.stringify(operations,null,2))
+    throw error // 외부 스케줄러에 실패를 전달
   } finally {
     // 브라우저 닫기
     await driver.quit()

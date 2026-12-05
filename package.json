@@ -1,35 +1,34 @@
 {
   "name": "danawa-crawler",
   "version": "1.0.0",
-  "description": "다나와 웹사이트 크롤러",
-  "main": "index.js",
+  "description": "다나와 PC 부품 크롤러",
+  "main": "dist/index.js",
   "scripts": {
-    "start": "ts-node src/index.ts",
-    "crawl": "ts-node src/index.ts",
     "build": "tsc",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node dist/index.js",
+    "dev": "ts-node src/index.ts",
+    "crawl": "ts-node src/index.ts",
+    "crawl-bg": "ENABLE_BG_REMOVAL=true ts-node src/index-bg.ts",
+    "crawl-bg-win": "set ENABLE_BG_REMOVAL=true && ts-node src/index-bg.ts",
+    "clean": "rimraf dist",
+    "install-bg": "npm install @imgly/background-removal"
   },
   "dependencies": {
-    "dotenv": "^16.5.0",
+    "selenium-webdriver": "^4.15.0",
     "firebase-admin": "^11.11.1",
-    "selenium-webdriver": "^4.32.0",
-    "ts-node": "^10.9.2",
-    "typescript": "^5.8.3"
+    "dotenv": "^16.3.1"
   },
   "devDependencies": {
-    "@types/dotenv": "^8.2.0",
-    "@types/node": "^20.17.46",
-    "@types/selenium-webdriver": "^4.1.28"
+    "@types/node": "^20.8.7",
+    "@types/selenium-webdriver": "^4.1.17",
+    "typescript": "^5.2.2",
+    "ts-node": "^10.9.1",
+    "rimraf": "^5.0.5"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/Sakarin35/danawa-crawler.git"
+  "optionalDependencies": {
+    "@imgly/background-removal": "^1.4.5"
   },
-  "keywords": [],
+  "keywords": ["crawler", "danawa", "pc-parts", "selenium", "firebase"],
   "author": "",
-  "license": "ISC",
-  "bugs": {
-    "url": "https://github.com/Sakarin35/danawa-crawler/issues"
-  },
-  "homepage": "https://github.com/Sakarin35/danawa-crawler#readme"
+  "license": "MIT"
 }
