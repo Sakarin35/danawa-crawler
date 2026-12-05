@@ -18,3 +18,7 @@ serviceAccountKey.json
 Thumbs.db
 
 /serviceAccountKey.json
+
+
+#디버그
+debug/
