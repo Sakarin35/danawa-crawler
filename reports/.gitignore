@@ -1,0 +1,4 @@
+# Audit plans contain Firestore document IDs and old/new normalized fields.
+# Keep all generated reports local, even when both GitHub repositories are synchronized.
+*
+!.gitignore
