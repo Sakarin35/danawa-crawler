@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/index.ts",
+    "src/crawler.ts",
+    "src/raw-crawl-store.ts",
+    "src/config.ts",
+    "src/types.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/index-bg.ts",
+    "src/crawler-with-bg-removal.ts",
+    "src/background-remover.ts",
+    "src/firebase-utils.ts",
+    "src/safe-upsert-core.ts",
+    "src/normalization-bridge.ts"
+  ]
+}

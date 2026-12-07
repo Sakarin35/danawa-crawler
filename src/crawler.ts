@@ -2,61 +2,18 @@ import { Builder, By, WebDriver, WebElement, until, Key } from "selenium-webdriv
 import chrome from "selenium-webdriver/chrome"
 import fs from "fs"
 import path from "path"
-import { initFirebase, saveComponentData } from "./firebase-utils"
+import { RawCrawlStore } from "./raw-crawl-store"
 import { CATEGORY_URLS, CRAWL_CONFIG } from "./config"
 import type { ComponentType, ProductListItem, ProductDetails, ComponentData } from "./types"
 
 // 현재 시간 기반 디버그 디렉토리 생성 (시간 형식: YYYY-MM-DD-HH:mm)
 const TIMESTAMP = new Date().toISOString().replace(/:/g, '-').split('.')[0].replace('T', '-')
-const DEBUG_DIR = path.join(__dirname, "../debug", TIMESTAMP)
-if (!fs.existsSync(DEBUG_DIR)) {
-  fs.mkdirSync(DEBUG_DIR, { recursive: true })
-}
-
-// 카테고리별 제품 정보를 저장할 객체
-const categoryProducts: Record<ComponentType, ComponentData[]> = {} as Record<ComponentType, ComponentData[]>
-
-// 제품 정보를 카테고리별 배열에 추가하는 함수
-function addProductToCategory(componentData: ComponentData): void {
-  const category = componentData.category
-  
-  if (!categoryProducts[category]) {
-    categoryProducts[category] = []
-  }
-  
-  categoryProducts[category].push(componentData)
-}
-
-// 모든 제품 정보를 카테고리별 텍스트 파일로 저장하는 함수
-function saveCategoryProductsToFile(): void {
-  console.log("카테고리별 제품 정보를 텍스트 파일로 저장합니다...")
-  
-  for (const [category, products] of Object.entries(categoryProducts)) {
-    if (products.length === 0) continue
-    
-    const filePath = path.join(DEBUG_DIR, `${category}.txt`)
-    let fileContent = ""
-    
-    // 각 제품 정보를 텍스트로 변환
-    products.forEach((product, index) => {
-      fileContent += `제품명: ${product.name}\n`
-      fileContent += `가격: ${product.price.toLocaleString()}원\n`
-      fileContent += `이미지 링크: ${product.image}\n`
-      
-      // 마지막 제품이 아니면 빈 줄 추가
-      if (index < products.length - 1) {
-        fileContent += "\n"
-      }
-    })
-    
-    // 파일 저장
-    fs.writeFileSync(filePath, fileContent, 'utf8')
-    console.log(`${category} 카테고리 제품 ${products.length}개 정보 저장 완료: ${filePath}`)
-  }
-}
+const DEBUG_DIR = path.join(process.cwd(), "debug", TIMESTAMP)
+const DEBUG_MEDIA = process.env.CRAWLER_DEBUG_MEDIA === "true"
 
 // HTML 저장 함수
 async function saveHtml(driver: WebDriver, filePath: string): Promise<void> {
+  if (!DEBUG_MEDIA) return
   try {
     const html = await driver.getPageSource()
     fs.writeFileSync(filePath, html)
@@ -68,6 +25,7 @@ async function saveHtml(driver: WebDriver, filePath: string): Promise<void> {
 
 // 스크린샷 저장 함수
 async function takeScreenshot(driver: WebDriver, filePath: string): Promise<void> {
+  if (!DEBUG_MEDIA) return
   try {
     const screenshot = await driver.takeScreenshot()
     fs.writeFileSync(filePath, screenshot, "base64")
@@ -702,13 +660,12 @@ export async function crawlDanawa(): Promise<void> {
   console.log(`크롤링 시간: ${TIMESTAMP}`)
   console.log(`디버그 디렉토리: ${DEBUG_DIR}`)
 
-  // Firebase 초기화 확인
-  if (!initFirebase()) {
-    throw new Error("Firebase 초기화 실패. 크롤링을 중단합니다.")
-  }
-
-  // 기존 Firestore 컬렉션 및 정규화 데이터는 절대 삭제하지 않습니다.
-  console.log("기존 Firestore 문서는 보존합니다. 새/변경 상품만 검증된 방식으로 처리합니다.")
+  // 다나와 수집 데이터는 Firestore를 거치지 않고 실행 중 즉시 JSONL에 저장합니다.
+  // 동일한 CRAWL_RUN_ID를 사용하면 완료 상품을 건너뛰어 중단된 작업을 재개할 수 있습니다.
+  const store = RawCrawlStore.fromEnvironment(TIMESTAMP)
+  console.log(`원본 수집 저장 경로: ${store.runDirectory}`)
+  console.log(`재개 식별자 (CRAWL_RUN_ID): ${store.runId}`)
+  if (DEBUG_MEDIA) fs.mkdirSync(DEBUG_DIR, { recursive: true })
 
   // Selenium 설정
   const options = new chrome.Options()
@@ -723,7 +680,7 @@ export async function crawlDanawa(): Promise<void> {
 
   const driver = await new Builder().forBrowser("chrome").setChromeOptions(options).build()
 
-  const operations: Record<string,number>={created:0,updated:0,unchanged:0,review:0,'would-create':0,'would-update':0,errors:0,detailSkipped:0}
+  const operations = { saved: 0, skippedExisting: 0, detailFailed: 0, pages: 0 }
   try {
     // 각 컴포넌트 타입별로 크롤링
     for (const [category, baseUrl] of Object.entries(CATEGORY_URLS) as [ComponentType, string][]) {
@@ -731,9 +688,7 @@ export async function crawlDanawa(): Promise<void> {
 
       // 카테고리별 디버그 디렉토리 생성 (스크린샷과 HTML 저장용)
       const categoryDir = path.join(DEBUG_DIR, `${category}_debug`)
-      if (!fs.existsSync(categoryDir)) {
-        fs.mkdirSync(categoryDir, { recursive: true })
-      }
+      if (DEBUG_MEDIA) fs.mkdirSync(categoryDir, { recursive: true })
 
       // 모든 제품 목록 저장 배열
       const allProducts: ProductListItem[] = []
@@ -768,6 +723,7 @@ export async function crawlDanawa(): Promise<void> {
         // HTML 저장 (디버깅용)
         await saveHtml(driver, path.join(categoryDir, `page-${pageNum}.html`))
 
+        operations.pages++
         // 제품 목록 추출
         const products = await extractProducts(driver)
         
@@ -797,57 +753,42 @@ export async function crawlDanawa(): Promise<void> {
       console.log(`${category} 카테고리에서 총 ${allProducts.length}개의 제품을 발견했습니다.`)
       if(allProducts.length===0) throw new Error(`${category} 카테고리 목록 추출 0건: 사이트 선택자 확인 필요`)
 
-      // 각 제품의 상세 정보 크롤링
-      let categoryDetails=0
+      // 상세정보가 수집되는 즉시 저장해, 긴 수집 작업이 중간에 멈춰도 이미 수집한 결과를 보존합니다.
+      let categoryComplete = 0
       for (let i = 0; i < allProducts.length; i++) {
         const product = allProducts[i]
-        
-        // 제품 상세 정보 추출
-        const componentData = await extractProductDetails(driver, product, categoryDir, i, category)
-        
-        if (componentData) {
-          categoryDetails++
-          // 카테고리별 배열에 제품 정보 추가
-          addProductToCategory(componentData)
-          
-          // Firestore 저장 전에 4단계 E 정규화 + 트랜잭션 검증 실행.
-          // 기본값 dry-run: 읽기만 하고 실제 변경은 하지 않습니다.
-          try {
-            const result = await saveComponentData(componentData)
-            operations[result.action]++
-            console.log(`[${result.action}] ${product.name}: ${result.reason}`)
-          } catch (saveError) {
-            operations.errors++
-            console.error(`저장/검증 실패: ${product.name}`, saveError)
-          }
-        } else {
-          operations.detailSkipped++
+        if (store.hasProduct(category, product.url)) {
+          operations.skippedExisting++
+          categoryComplete++
+          continue
         }
-        
-        // 제품 간 딜레이
+
+        const componentData = await extractProductDetails(driver, product, categoryDir, i, category)
+        if (componentData && typeof componentData.specs === "string" && componentData.specs.trim()) {
+          // 기본 제품 ID는 매 수집에서 바뀌는 타임스탬프이므로, 고유 소스 식별자는 URL/pcode로 기록합니다.
+          store.appendProduct(componentData)
+          operations.saved++
+          categoryComplete++
+        } else {
+          store.appendFailure(category, product, "상세 규격 추출 실패 또는 빈 규격", componentData)
+          operations.detailFailed++
+        }
         await driver.sleep(1000)
       }
-      if(categoryDetails===0) throw new Error(`${category} 카테고리 상세 추출 0건: 크롤러 선택자 또는 사이트 구조 확인 필요`)
+      if (categoryComplete === 0) throw new Error(`${category} 카테고리에서 유효한 상세 규격 0건: 사이트 구조 확인 필요`)
     }
     
-    // 모든 카테고리 크롤링 완료 후 카테고리별 텍스트 파일 저장
-    saveCategoryProductsToFile()
-    
-    console.log("크롤링 실행 종료")
-    console.log(`작업 집계: ${JSON.stringify(operations)}`)
-    fs.writeFileSync(path.join(DEBUG_DIR,'write-summary.json'), JSON.stringify(operations,null,2))
-    if(operations.errors>0)throw new Error(`저장 오류 ${operations.errors}건: 일부 제품이 반영되지 않았습니다.`)
-    console.log(`로그 경로: ${DEBUG_DIR}`)
+    // 수집 원본은 JSONL에 이미 상품별로 기록되었습니다.
+    store.writeSummary({ status: operations.detailFailed ? "partial" : "complete", operations })
+    console.log(`수집 집계: ${JSON.stringify(operations)}`)
+    if (operations.detailFailed > 0) {
+      throw new Error(`상세 규격을 얻지 못한 제품 ${operations.detailFailed}건: failures.jsonl을 확인해 주세요.`)
+    }
+    console.log(`원본 JSONL: ${store.productsPath}`)
   } catch (error) {
-    console.error("크롤링 중 오류 발생:", error)
-    
-    // 오류가 발생해도 수집된 데이터는 저장
-    if (Object.keys(categoryProducts).length > 0) {
-      saveCategoryProductsToFile()
-      console.log("오류 발생 전까지 수집된 데이터를 파일로 남겼습니다.")
-    }
-    fs.writeFileSync(path.join(DEBUG_DIR,'write-summary.json'), JSON.stringify(operations,null,2))
-    throw error // 외부 스케줄러에 실패를 전달
+    store.writeSummary({ status: "failed", operations, error: error instanceof Error ? error.message : String(error) })
+    console.error("수집 중 오류 발생. 기존 수집 JSONL은 그대로 보존됩니다:", error)
+    throw error
   } finally {
     // 브라우저 닫기
     await driver.quit()

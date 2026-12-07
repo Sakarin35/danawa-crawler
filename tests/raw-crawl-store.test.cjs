@@ -1,0 +1,16 @@
+const {test} = require('node:test')
+const assert = require('node:assert/strict')
+const os = require('node:os')
+const path = require('node:path')
+const fs = require('node:fs')
+// Uses the same ts-node dependency already required by npm run crawl.
+require('ts-node/register')
+const { RawCrawlStore, rawSourceKey } = require('../src/raw-crawl-store.ts')
+function sandbox(fn){const base=fs.mkdtempSync(path.join(os.tmpdir(),'cz-raw-test-'));try{return fn(base)}finally{fs.rmSync(base,{recursive:true,force:true})}}
+const sample=(url='https://prod.danawa.com/info/?pcode=12345')=>({category:'Vga',name:'Sample GPU',price:123000,image:'https://example.com/g.png',specs:'보조전원: 8핀 x2',description:'설명',url,createdAt:new Date()})
+test('제품별 전체 원문은 즉시 JSONL로 남고, 재실행 시 중복 기록되지 않는다',()=>sandbox(base=>{const a=new RawCrawlStore(base,'run01');assert.equal(a.appendProduct(sample()),true);const b=new RawCrawlStore(base,'run01');assert.equal(b.hasProduct('Vga',sample().url),true);assert.equal(b.appendProduct(sample()),false);const lines=fs.readFileSync(b.productsPath,'utf8').trim().split('\n');assert.equal(lines.length,1);const row=JSON.parse(lines[0]);assert.equal(row.raw.specs,'보조전원: 8핀 x2');assert.equal(row.raw.price,123000);assert.equal(row.raw.url,sample().url);assert.equal(row.raw.id,undefined)}))
+test('다른 실행 ID는 독립 데이터이며 기존 기록을 덮어쓰지 않는다',()=>sandbox(base=>{new RawCrawlStore(base,'first').appendProduct(sample());const b=new RawCrawlStore(base,'second');assert.equal(b.hasProduct('Vga',sample().url),false);assert.equal(fs.existsSync(path.join(base,'first','products.jsonl')),true)}))
+test('동일 pcode URL의 추적 파라미터가 달라도 같은 상품이다',()=>{assert.equal(rawSourceKey('Vga','https://prod.danawa.com/info/?pcode=42&utm_source=ad'),rawSourceKey('Vga','https://prod.danawa.com/info/?pcode=42'))})
+test('안전하지 않은 실행 ID와 규격 없는 제품을 차단한다',()=>sandbox(base=>{assert.throws(()=>new RawCrawlStore(base,'../oops'));const s=new RawCrawlStore(base,'safe');assert.throws(()=>s.appendProduct({...sample(),specs:''}));assert.equal(fs.existsSync(s.productsPath),false)}))
+test('수집 실패와 종료 요약은 데이터와 별도로 기록한다',()=>sandbox(base=>{const s=new RawCrawlStore(base,'run01');s.appendFailure('Vga',sample(),'세부정보 없음');s.writeSummary({status:'failed',operations:{saved:0,detailFailed:1}});assert.equal(JSON.parse(fs.readFileSync(s.summaryPath)).status,'failed');assert.equal(fs.readFileSync(s.failuresPath,'utf8').trim().split('\n').length,1)}))
+test('수집 중 JSONL이 손상되면 조용히 누락하지 않고 중단한다',()=>sandbox(base=>{const s=new RawCrawlStore(base,'run01');fs.writeFileSync(s.productsPath,'{bad\n');assert.throws(()=>new RawCrawlStore(base,'run01'),/손상/)}))
